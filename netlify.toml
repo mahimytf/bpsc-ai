@@ -1,0 +1,6 @@
+[build]
+  publish = "."
+  command = "echo ok"
+[functions]
+  directory = "."
+  node_bundler = "esbuild"
