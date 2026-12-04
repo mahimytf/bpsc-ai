@@ -16,7 +16,7 @@ async function loadGeminiModels(key) {
     const names = (j.models || [])
       .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
       .map(m => m.name.replace(/^models\//, ''))
-      .filter(n => /^gemini-/.test(n) && !/(embedding|image|tts|audio|live|vision|robotics|computer)/.test(n));
+      .filter(n => /^gemini-/.test(n) && !/^gemini-[12][.]/.test(n) && !/(embedding|image|tts|audio|live|vision|robotics|computer|transcribe|banana|customtools)/.test(n));
     if (names.length) { GEMINI_MODELS = names; gmCache.at = Date.now(); }
   } catch {}
   return GEMINI_MODELS;
