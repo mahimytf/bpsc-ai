@@ -4,11 +4,31 @@
 // streams the answer back as SSE: data: {"delta":"..."} ... data: [DONE]
 const PROJECT_ID = 'bpsc-57e33';
 const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro', 'gemini-2.0-flash'];
+// Gemini model list is read live from Google (old models get retired for new keys).
+let GEMINI_MODELS = [];
+let gmCache = { at: 0 };
+const PREFERRED = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash', 'gemini-flash-latest', 'gemini-flash-lite-latest'];
+async function loadGeminiModels(key) {
+  if (GEMINI_MODELS.length && Date.now() - gmCache.at < 3600e3) return GEMINI_MODELS;
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(8000) });
+    const j = await r.json();
+    const names = (j.models || [])
+      .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => m.name.replace(/^models\//, ''))
+      .filter(n => /^gemini-/.test(n) && !/(embedding|image|tts|audio|live|vision|robotics|computer)/.test(n));
+    if (names.length) { GEMINI_MODELS = names; gmCache.at = Date.now(); }
+  } catch {}
+  return GEMINI_MODELS;
+}
+function geminiDefault() {
+  for (const p of PREFERRED) if (GEMINI_MODELS.includes(p)) return p;
+  return GEMINI_MODELS.find(n => /flash/.test(n)) || GEMINI_MODELS[0] || 'gemini-3.5-flash-lite';
+}
 const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
 // OpenRouter: any model id ending in ':free' (free models change often), e.g. 'openrouter/meta-llama/llama-3.3-70b-instruct:free'
 const ALLOWED_MODELS = GEMINI_MODELS;
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+
 const PER_USER_PER_MIN = 12; // simple per-isolate rate limit
 const hits = new Map();
 let jwksCache = { keys: null, at: 0 };
@@ -66,7 +86,8 @@ function rateLimited(uid) {
 
 export default async (request) => {
   const ge = (k) => (globalThis.Netlify && Netlify.env.get(k)) || process.env[k];
-  const env = { GEMINI_API_KEY: ge('GEMINI_API_KEY'), GROQ_API_KEY: ge('GROQ_API_KEY'), OPENROUTER_API_KEY: ge('OPENROUTER_API_KEY') };
+  const env = { GEMINI_API_KEY: ge('GEMINI_API_KEY'), GROQ_API_KEY: ge('BPSC_GROQ_KEY'), OPENROUTER_API_KEY: ge('BPSC_OPENROUTER_KEY') };
+  if (env.GEMINI_API_KEY) await loadGeminiModels(env.GEMINI_API_KEY);
   const available = [
     ...(env.GEMINI_API_KEY ? GEMINI_MODELS : []),
     ...(env.GROQ_API_KEY ? GROQ_MODELS.map(m => 'groq/' + m) : []),
@@ -74,7 +95,7 @@ export default async (request) => {
   ];
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
-    if (request.method === 'GET') return json({ ok: true, service: 'BPSC AI', models: available, providers: { gemini: !!env.GEMINI_API_KEY, groq: !!env.GROQ_API_KEY, openrouter: !!env.OPENROUTER_API_KEY }, configured: available.length > 0 });
+    if (request.method === 'GET') return json({ ok: true, service: 'BPSC AI', default: geminiDefault(), models: available, providers: { gemini: !!env.GEMINI_API_KEY, groq: !!env.GROQ_API_KEY, openrouter: !!env.OPENROUTER_API_KEY }, configured: available.length > 0 });
     if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
     if (!available.length) return json({ error: 'No AI provider key is set on the server.' }, 500);
 
@@ -89,7 +110,7 @@ export default async (request) => {
     let body;
     try { body = await request.json(); } catch { return json({ error: 'Bad request' }, 400); }
     const req = String(body.model || '');
-    let provider = 'gemini', model = DEFAULT_MODEL;
+    let provider = 'gemini', model = geminiDefault();
     if (req.startsWith('groq/') && GROQ_MODELS.includes(req.slice(5))) { provider = 'groq'; model = req.slice(5); }
     else if (req.startsWith('openrouter/') && req.endsWith(':free') && /^[\w.\-\/:]+$/.test(req)) { provider = 'openrouter'; model = req.slice(11); }
     else if (GEMINI_MODELS.includes(req)) model = req;
